@@ -12,7 +12,22 @@ sudo chmod g+rw /dev/kvm
 sudo apt-get update -qq
 sudo apt-get install -y --no-install-recommends libpulse0
 sdkmanager --install 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64'
-printf 'no\n' | avdmanager create avd --force --name fieldkit --package 'system-images;android-35;google_apis;x86_64' --device pixel_5
+# Give both current SDK tools and legacy AVD lookup the same isolated home.
+# ANDROID_SDK_HOME is the legacy PARENT of .android, not ANDROID_HOME (SDK).
+export ANDROID_SDK_HOME="$RUNNER_TEMP/fieldkit-home"
+export ANDROID_USER_HOME="$ANDROID_SDK_HOME/.android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+printf 'no\n' | avdmanager create avd --force --name fieldkit --package 'system-images;android-35;google_apis;x86_64' --device pixel_5 --path "$ANDROID_AVD_HOME/fieldkit.avd"
+# Fail before launching QEMU if the AVD registration is missing or disagrees.
+if [[ ! -s "$ANDROID_AVD_HOME/fieldkit.ini" || ! -s "$ANDROID_AVD_HOME/fieldkit.avd/config.ini" ]] || ! grep -Fx "path=$ANDROID_AVD_HOME/fieldkit.avd" "$ANDROID_AVD_HOME/fieldkit.ini"; then
+  echo "AVD registration missing or inconsistent in configured home" >&2
+  ls -la "$ANDROID_AVD_HOME" >&2
+  avdmanager list avd >&2 || true
+  exit 1
+fi
+emulator -list-avds | grep -Fx fieldkit
 # Current official docs recommend the software GPU selector; the old
 # swiftshader_indirect backend is deprecated from emulator 36.4.9.
 # WebView does not need Vulkan. Use explicit serial and bounded boot phases.
