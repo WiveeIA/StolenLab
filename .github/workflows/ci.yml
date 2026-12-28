@@ -1,0 +1,106 @@
+name: Build, test and publish
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          python3 tools/scan.py
+          node tests/model.cjs
+          node --check web/app.js
+          node --check web/sw.js
+      - name: Mobile, backup and offline browser checks
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ui"
+          source "$RUNNER_TEMP/ui/bin/activate"
+          pip install --disable-pip-version-check playwright==1.51.0
+          export CHROMIUM="$(command -v google-chrome || command -v chromium || true)"
+          if [[ -z "$CHROMIUM" ]]; then python -m playwright install --with-deps chromium; unset CHROMIUM; fi
+          python tests/browser_smoke.py web "$RUNNER_TEMP/ui-report"
+      - name: Build isolated Android test variant
+        env:
+          SDK: ${{ runner.temp }}/sdk
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64" PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          bash tools/sdk.sh
+          bash tools/trial.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-trial
+          path: dist/StolenLab-Trial.apk*
+          retention-days: 5
+      - name: Validate web assets before deployment
+        run: |
+          test -s web/index.html
+          test -s web/qr.svg
+          test -s web/logo.svg
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify offline-signed APK and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SDK: ${{ runner.temp }}/sdk
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          export JAVA_HOME="$JAVA_HOME_21_X64" PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          bash tools/sdk.sh
+          bash tools/trial.sh reference
+          mkdir -p checked
+          gh release download "$TAG" --pattern StolenLab.apk --dir checked
+          python3 tools/check-release.py checked/StolenLab.apk "$TAG" dist/StolenLab-Reference-NOT-FOR-INSTALL.apk > checked/StolenLab.apk.sha256
+          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release upload "$TAG" checked/StolenLab.apk.sha256 --clobber
+            gh release edit "$TAG" --draft=false --latest
+          else
+            gh release download "$TAG" --pattern StolenLab.apk.sha256 --dir published
+            cmp checked/StolenLab.apk.sha256 published/StolenLab.apk.sha256
+          fi
+  pages-package:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: web
+  deploy-pages:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: pages-package
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Publish Pages
+        id: deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+

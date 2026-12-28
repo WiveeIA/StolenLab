@@ -1,0 +1,25 @@
+name: Android device smoke
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+jobs:
+  emulator:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: bash tools/device-smoke.sh
+        env:
+          SDK: ${{ runner.temp }}/sdk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-emulator-screenshot
+          path: ${{ runner.temp }}/device-report/device-run.png
+          retention-days: 7
+
